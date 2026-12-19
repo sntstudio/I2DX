@@ -28,7 +28,7 @@ bool ReadBinaryFileFromHandle(FILE *file, std::vector<unsigned char> *data)
     }
 
     data->resize(static_cast<size_t>(size));
-    const bool ok = size == 0 || fread(&(*data)[0], 1, static_cast<size_t>(size), file) ==
+    const bool ok = size == 0 || fread(data->data(), 1, static_cast<size_t>(size), file) ==
                                       static_cast<size_t>(size);
     fclose(file);
     if (!ok) data->clear();
@@ -41,7 +41,7 @@ bool ReadBinaryFile(const char *path, std::vector<unsigned char> *data)
 {
     if (!path || !data) return false;
     FILE *file = 0;
-    if (fopen_s(&file, path, "rb") != 0) return false;
+    if (fopen_s(&file, path, "rb") != 0 || !file) return false;
     return ReadBinaryFileFromHandle(file, data);
 }
 
@@ -49,7 +49,7 @@ bool ReadBinaryFile(const wchar_t *path, std::vector<unsigned char> *data)
 {
     if (!path || !data) return false;
     FILE *file = 0;
-    if (_wfopen_s(&file, path, L"rb") != 0) return false;
+    if (_wfopen_s(&file, path, L"rb") != 0 || !file) return false;
     return ReadBinaryFileFromHandle(file, data);
 }
 
@@ -57,10 +57,10 @@ bool WriteBinaryFile(const char *path, const void *data, unsigned int size)
 {
     if (!path || (size && !data)) return false;
     FILE *file = 0;
-    if (fopen_s(&file, path, "wb") != 0) return false;
+    if (fopen_s(&file, path, "wb") != 0 || !file) return false;
     const bool ok = size == 0 || fwrite(data, 1, size, file) == size;
-    fclose(file);
-    return ok;
+    const bool closed = (fclose(file) == 0);
+    return ok && closed;
 }
 
 } // namespace library

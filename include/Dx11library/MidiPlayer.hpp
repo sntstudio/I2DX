@@ -37,8 +37,6 @@ private:
     bool loop_;
     bool paused_;
 
-    static unsigned int instanceCounter_;
-
     MidiPlayer(const MidiPlayer &);
     MidiPlayer &operator=(const MidiPlayer &);
 };

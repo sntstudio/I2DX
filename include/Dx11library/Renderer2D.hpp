@@ -27,6 +27,7 @@ private:
     ID3D11Buffer *constantBuffer_;
     ID3D11SamplerState *sampler_;
     ID3D11BlendState *blendState_;
+    ID3D11DepthStencilState *depthStencilState_;
 
     Renderer2D(const Renderer2D &);
     Renderer2D &operator=(const Renderer2D &);

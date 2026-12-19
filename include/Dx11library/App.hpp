@@ -58,11 +58,14 @@ namespace library
         bool BeginFrame(const Color &clearColor = Color());
         bool EndFrame();
         bool ResolveMultisample();
+        void RestoreRenderTarget();
 
         bool IsActive() const { return active_; }
         bool ShouldClose() const { return closing_; }
         unsigned int Width() const { return width_; }
         unsigned int Height() const { return height_; }
+        unsigned int BufferWidth() const { return bufferWidth_; }
+        unsigned int BufferHeight() const { return bufferHeight_; }
         float ViewportScale() const { return viewportScale_; }
         float ViewportOffsetX() const { return viewport_.TopLeftX; }
         float ViewportOffsetY() const { return viewport_.TopLeftY; }
@@ -77,10 +80,16 @@ namespace library
         static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
         bool CreateDeviceResources();
         bool EnterExclusiveFullscreen();
+        void RestoreExclusiveFullscreen();
         bool CreateBackBufferView();
         bool CreateMultisampleTarget();
         void ReleaseMultisampleTarget();
         bool ResolveMultisampleTarget();
+        bool CreateDepthStencilTarget();
+        void ReleaseDepthStencilTarget();
+        bool CreateRasterizerStates();
+        void ClearViewport(ID3D11RenderTargetView *target, const float color[4]);
+        bool EnsureRenderTarget();
         bool Resize(unsigned int width, unsigned int height);
         void LimitFrameRate();
         void ReleaseBackBufferView();
@@ -93,6 +102,9 @@ namespace library
         ID3D11RenderTargetView *renderTargetView_;
         ID3D11Texture2D *multisampleTexture_;
         ID3D11RenderTargetView *multisampleRenderTargetView_;
+        ID3D11Texture2D *depthStencilTexture_;
+        ID3D11DepthStencilView *depthStencilView_;
+        ID3D11RasterizerState *rasterizerState_;
         ID3D11RasterizerState *multisampleRasterizerState_;
         unsigned int sampleCount_;
         bool multisampleResolved_;
@@ -103,13 +115,19 @@ namespace library
         unsigned int bufferWidth_;
         unsigned int bufferHeight_;
         float viewportScale_;
+        UINT swapChainFlags_;
+        UINT desktopRefreshRate_;
         LARGE_INTEGER frameCounterFrequency_;
         LARGE_INTEGER lastFrameCounter_;
         HANDLE frameLimiterTimer_;
         bool frameCounterStarted_;
         bool comInitialized_;
+        bool clearViewSupported_;
+        bool resizing_;
+        bool destroyingWindow_;
         bool exclusiveFullscreenActive_;
         bool exclusiveAspectFitOutput_;
+        bool needsFullscreenRestore_;
         bool active_;
         bool closing_;
 

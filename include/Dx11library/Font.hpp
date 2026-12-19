@@ -9,6 +9,7 @@ struct ID2D1Factory1;
 struct ID2D1Device;
 struct ID2D1DeviceContext;
 struct ID2D1Bitmap1;
+struct ID2D1SolidColorBrush;
 struct IDWriteFactory5;
 struct IDWriteFontCollection1;
 struct IDWriteTextFormat;
@@ -37,16 +38,17 @@ public:
 
     IDWriteFactory5 *WriteFactory() const { return writeFactory_; }
     ID2D1DeviceContext *Context() const { return context_; }
+    ID2D1SolidColorBrush *SolidBrush() const { return solidBrush_; }
     bool IsDrawing() const { return drawing_; }
 
 private:
-    bool CreateTarget(const App &app);
+    bool CreateTextBitmap(const App &app);
 
     ID2D1Factory1 *factory_;
     ID2D1Device *device_;
     ID2D1DeviceContext *context_;
-    ID2D1Bitmap1 *target_;
     ID2D1Bitmap1 *textBitmap_;
+    ID2D1SolidColorBrush *solidBrush_;
     IDWriteFactory5 *writeFactory_;
     unsigned int targetWidth_;
     unsigned int targetHeight_;

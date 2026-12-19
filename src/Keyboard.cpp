@@ -34,7 +34,8 @@ void Keyboard::Update()
 
     // A window-bound keyboard should not retain keys after losing focus.
     const bool focused = !window_ || GetForegroundWindow() == window_;
-    for (unsigned int key = 0; key < kKeyCount; ++key) {
+    current_[0] = false;
+    for (unsigned int key = 1; key < kKeyCount; ++key) {
         current_[key] = focused && (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
     }
 }

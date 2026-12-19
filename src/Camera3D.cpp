@@ -1,5 +1,7 @@
 #include "Dx11library/Camera3D.hpp"
 
+#include "Dx11Internal.hpp"
+
 #include <cmath>
 #include <cstring>
 
@@ -10,14 +12,6 @@ namespace library
     {
 
         const float kDegToRad = 3.14159265358979323846f / 180.0f;
-
-        // All matrices are stored in column-major order (same as HLSL float4x4).
-        // Layout:  m[col*4 + row]
-        //
-        //   m[0]  m[4]  m[8]   m[12]
-        //   m[1]  m[5]  m[9]   m[13]
-        //   m[2]  m[6]  m[10]  m[14]
-        //   m[3]  m[7]  m[11]  m[15]
 
         void MatIdentity(float m[16])
         {
@@ -61,24 +55,6 @@ namespace library
             m[1] = s;
             m[4] = -s;
             m[5] = c;
-        }
-
-        // Column-major 4x4 multiply:  out = A * B
-        void MatMultiply(float out[16], const float a[16], const float b[16])
-        {
-            float tmp[16];
-            for (int col = 0; col < 4; ++col)
-            {
-                for (int row = 0; row < 4; ++row)
-                {
-                    tmp[col * 4 + row] =
-                        a[0 * 4 + row] * b[col * 4 + 0] +
-                        a[1 * 4 + row] * b[col * 4 + 1] +
-                        a[2 * 4 + row] * b[col * 4 + 2] +
-                        a[3 * 4 + row] * b[col * 4 + 3];
-                }
-            }
-            std::memcpy(out, tmp, sizeof(float) * 16);
         }
 
     } // anonymous namespace
@@ -125,6 +101,8 @@ namespace library
     void Camera3D::BuildViewMatrix(float out[16],
                                    float screenWidth, float screenHeight) const
     {
+        if (!out) return;
+
         // View = T2 * Rot * T1
         //
         // T1 : translate world so that the rotation centre (screen centre +
@@ -141,15 +119,15 @@ namespace library
         float t1[16];
         MatTranslation(t1, -cx - x_, -cy - y_, 0.0f);
 
-        // Combined rotation (applied right-to-left: Yaw → Pitch → Roll)
+        // Combined rotation (applied right-to-left: Yaw -> Pitch -> Roll)
         float ry[16], rx[16], rz[16];
         MatRotationY(ry, yaw_ * kDegToRad);
         MatRotationX(rx, pitch_ * kDegToRad);
         MatRotationZ(rz, roll_ * kDegToRad);
 
         float rxry[16], rot[16];
-        MatMultiply(rxry, rx, ry);
-        MatMultiply(rot, rz, rxry);
+        detail::MatMultiply4x4(rxry, rx, ry);
+        detail::MatMultiply4x4(rot, rz, rxry);
 
         // T2 — translate back to screen centre
         float t2[16];
@@ -157,8 +135,8 @@ namespace library
 
         // Combine: View = T2 * Rot * T1
         float rotT1[16];
-        MatMultiply(rotT1, rot, t1);
-        MatMultiply(out, t2, rotT1);
+        detail::MatMultiply4x4(rotT1, rot, t1);
+        detail::MatMultiply4x4(out, t2, rotT1);
     }
 
 } // namespace library

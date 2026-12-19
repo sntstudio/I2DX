@@ -2,8 +2,12 @@
 #include "Dx11library/AudioEngine.hpp"
 #include "Dx11library/File.hpp"
 
+#include "Dx11Internal.hpp"
+
 #include <xaudio2.h>
+#include <mmreg.h>
 #include <cmath>
+#include <limits>
 #include <stdint.h>
 #include <string.h>
 
@@ -22,9 +26,10 @@ namespace library
         }
 
         bool ParseWavBuffer(const unsigned char *data, unsigned int size,
-                            WAVEFORMATEX *waveFormat, std::vector<unsigned char> *pcmData)
+                            std::vector<unsigned char> *formatData,
+                            std::vector<unsigned char> *pcmData)
         {
-            if (!data || size < 12 || !waveFormat || !pcmData)
+            if (!data || size < 12 || !formatData || !pcmData)
             {
                 return false;
             }
@@ -43,8 +48,8 @@ namespace library
             uint64_t offset = 12;
             bool foundFmt = false;
             bool foundData = false;
+            formatData->clear();
             pcmData->clear();
-            memset(waveFormat, 0, sizeof(WAVEFORMATEX));
 
             while (offset + 8 <= riffEnd)
             {
@@ -64,10 +69,29 @@ namespace library
                         return false;
                     }
 
-                    const unsigned int copySize = (chunkSize < sizeof(WAVEFORMATEX))
-                                                      ? chunkSize
-                                                      : static_cast<unsigned int>(sizeof(WAVEFORMATEX));
-                    memcpy(waveFormat, data + offset, copySize);
+                    const size_t allocSize = (chunkSize < sizeof(WAVEFORMATEX))
+                                                 ? sizeof(WAVEFORMATEX)
+                                                 : static_cast<size_t>(chunkSize);
+                    formatData->assign(allocSize, 0);
+                    memcpy(formatData->data(), data + offset, chunkSize);
+
+                    WAVEFORMATEX *fmt = reinterpret_cast<WAVEFORMATEX *>(formatData->data());
+                    if (fmt->wFormatTag == WAVE_FORMAT_PCM || fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT)
+                    {
+                        fmt->cbSize = 0;
+                        formatData->resize(sizeof(WAVEFORMATEX));
+                    }
+                    else
+                    {
+                        if (chunkSize < sizeof(WAVEFORMATEX))
+                        {
+                            return false;
+                        }
+                        if (sizeof(WAVEFORMATEX) + static_cast<size_t>(fmt->cbSize) > formatData->size())
+                        {
+                            return false;
+                        }
+                    }
                     foundFmt = true;
                 }
                 else if (memcmp(chunk, "data", 4) == 0)
@@ -77,7 +101,7 @@ namespace library
                         return false;
                     }
                     pcmData->resize(chunkSize);
-                    memcpy(&(*pcmData)[0], data + offset, chunkSize);
+                    memcpy(pcmData->data(), data + offset, chunkSize);
                     foundData = true;
                 }
 
@@ -90,8 +114,24 @@ namespace library
                     break;
             }
 
-            return foundFmt && foundData && waveFormat->nBlockAlign != 0 &&
-                   waveFormat->nSamplesPerSec != 0;
+            if (!foundFmt || !foundData || formatData->size() < sizeof(WAVEFORMATEX))
+            {
+                return false;
+            }
+
+            const WAVEFORMATEX *fmt = reinterpret_cast<const WAVEFORMATEX *>(formatData->data());
+            if (fmt->nBlockAlign == 0 || fmt->nSamplesPerSec == 0)
+            {
+                return false;
+            }
+
+            const size_t usableBytes = (pcmData->size() / fmt->nBlockAlign) * fmt->nBlockAlign;
+            if (usableBytes == 0)
+            {
+                return false;
+            }
+            pcmData->resize(usableBytes);
+            return true;
         }
 
     } // namespace
@@ -99,7 +139,6 @@ namespace library
     WavSound::WavSound()
         : sourceVoice_(0), volume_(1.0f), loop_(false), paused_(false)
     {
-        memset(&waveFormat_, 0, sizeof(waveFormat_));
     }
 
     WavSound::~WavSound()
@@ -119,7 +158,7 @@ namespace library
             return false;
         }
 
-        return LoadMemory(engine, rawData.empty() ? 0 : &rawData[0], static_cast<unsigned int>(rawData.size()));
+        return LoadMemory(engine, rawData.empty() ? 0 : rawData.data(), static_cast<unsigned int>(rawData.size()));
     }
 
     bool WavSound::LoadFile(AudioEngine &engine, const char *path)
@@ -134,7 +173,7 @@ namespace library
             return false;
         }
 
-        return LoadMemory(engine, rawData.empty() ? 0 : &rawData[0], static_cast<unsigned int>(rawData.size()));
+        return LoadMemory(engine, rawData.empty() ? 0 : rawData.data(), static_cast<unsigned int>(rawData.size()));
     }
 
     bool WavSound::LoadMemory(AudioEngine &engine, const void *data, unsigned int size)
@@ -146,13 +185,14 @@ namespace library
         }
 
         const unsigned char *byteData = static_cast<const unsigned char *>(data);
-        if (!ParseWavBuffer(byteData, size, &waveFormat_, &audioData_))
+        if (!ParseWavBuffer(byteData, size, &formatData_, &audioData_))
         {
             Release();
             return false;
         }
 
-        HRESULT hr = engine.XAudio2()->CreateSourceVoice(&sourceVoice_, &waveFormat_);
+        const WAVEFORMATEX *waveFormat = reinterpret_cast<const WAVEFORMATEX *>(formatData_.data());
+        HRESULT hr = engine.XAudio2()->CreateSourceVoice(&sourceVoice_, waveFormat);
         if (FAILED(hr) || !sourceVoice_)
         {
             Release();
@@ -172,7 +212,7 @@ namespace library
             sourceVoice_ = 0;
         }
         audioData_.clear();
-        memset(&waveFormat_, 0, sizeof(waveFormat_));
+        formatData_.clear();
         paused_ = false;
         loop_ = false;
     }
@@ -188,7 +228,7 @@ namespace library
         XAUDIO2_BUFFER buffer;
         memset(&buffer, 0, sizeof(buffer));
         buffer.AudioBytes = static_cast<UINT32>(audioData_.size());
-        buffer.pAudioData = &audioData_[0];
+        buffer.pAudioData = audioData_.data();
         buffer.Flags = XAUDIO2_END_OF_STREAM;
         buffer.LoopCount = loop ? XAUDIO2_LOOP_INFINITE : 0;
 
@@ -207,63 +247,61 @@ namespace library
 
     bool WavSound::PlayLoop(double loopStartSeconds, double loopEndSeconds)
     {
-        if (!sourceVoice_ || audioData_.empty())
+        if (!sourceVoice_ || audioData_.empty() || formatData_.size() < sizeof(WAVEFORMATEX))
             return false;
 
+        const WAVEFORMATEX *waveFormat = reinterpret_cast<const WAVEFORMATEX *>(formatData_.data());
         if (!std::isfinite(loopStartSeconds) || !std::isfinite(loopEndSeconds) ||
             loopStartSeconds < 0.0 || loopEndSeconds <= loopStartSeconds ||
-            waveFormat_.nSamplesPerSec == 0 || waveFormat_.nBlockAlign == 0)
+            waveFormat->nSamplesPerSec == 0 || waveFormat->nBlockAlign == 0)
         {
             return false;
         }
 
-        const double sampleRate =
-            static_cast<double>(waveFormat_.nSamplesPerSec);
+        const size_t totalSamplesSize = audioData_.size() / waveFormat->nBlockAlign;
+        if (totalSamplesSize == 0 || totalSamplesSize > static_cast<size_t>((std::numeric_limits<UINT32>::max)()))
+        {
+            return false;
+        }
+        const UINT32 totalSamples = static_cast<UINT32>(totalSamplesSize);
 
-        const double totalSamples =
-            static_cast<double>(audioData_.size() / waveFormat_.nBlockAlign);
+        const double sampleRate = static_cast<double>(waveFormat->nSamplesPerSec);
         const double loopBeginValue = loopStartSeconds * sampleRate;
         const double loopEndValue = loopEndSeconds * sampleRate;
 
-        if (loopBeginValue < 0.0 || loopBeginValue >= totalSamples ||
-            loopEndValue > totalSamples || loopEndValue <= loopBeginValue ||
-            loopEndValue > static_cast<double>(UINT32_MAX))
+        if (loopBeginValue < 0.0 || loopBeginValue >= static_cast<double>(totalSamples) ||
+            loopEndValue > static_cast<double>(totalSamples) || loopEndValue <= loopBeginValue)
         {
             return false;
         }
 
         const UINT32 loopBegin = static_cast<UINT32>(loopBeginValue);
         const UINT32 loopEnd = static_cast<UINT32>(loopEndValue);
-        const UINT32 loopLength = loopEnd - loopBegin;
-        if (loopLength == 0)
+        if (loopBegin >= totalSamples || loopEnd > totalSamples || loopEnd <= loopBegin)
+        {
             return false;
+        }
+        const UINT32 loopLength = loopEnd - loopBegin;
 
         sourceVoice_->Stop(0);
         sourceVoice_->FlushSourceBuffers();
 
         XAUDIO2_BUFFER buffer;
         memset(&buffer, 0, sizeof(buffer));
-
-        buffer.AudioBytes =
-            static_cast<UINT32>(audioData_.size());
-
-        buffer.pAudioData = &audioData_[0];
-
+        buffer.AudioBytes = static_cast<UINT32>(audioData_.size());
+        buffer.pAudioData = audioData_.data();
         buffer.Flags = XAUDIO2_END_OF_STREAM;
-
         buffer.LoopBegin = loopBegin;
         buffer.LoopLength = loopLength;
         buffer.LoopCount = XAUDIO2_LOOP_INFINITE;
 
         HRESULT hr = sourceVoice_->SubmitSourceBuffer(&buffer);
-
         if (FAILED(hr))
         {
             return false;
         }
 
         hr = sourceVoice_->Start(0);
-
         if (FAILED(hr))
         {
             return false;
@@ -271,7 +309,6 @@ namespace library
 
         loop_ = true;
         paused_ = false;
-
         return true;
     }
 
@@ -308,7 +345,7 @@ namespace library
 
     void WavSound::SetVolume(float volume)
     {
-        volume_ = (volume < 0.0f) ? 0.0f : ((volume > 1.0f) ? 1.0f : volume);
+        volume_ = detail::ClampUnit(volume);
         if (sourceVoice_)
         {
             sourceVoice_->SetVolume(volume_);

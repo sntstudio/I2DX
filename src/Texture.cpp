@@ -1,68 +1,77 @@
 #include "Dx11library/Texture.hpp"
 
 #include "Dx11library/Renderer2D.hpp"
+#include "Dx11Internal.hpp"
 
+#include <limits>
+#include <stdint.h>
 #include <wincodec.h>
 #include <vector>
 
 namespace library {
 
 namespace {
-template <typename T>
-void ReleaseCom(T *&object)
-{
-    if (object) {
-        object->Release();
-        object = 0;
-    }
-}
 
-bool CreateTextureFromFrame(ID3D11Device *device, IWICBitmapFrameDecode *frame,
-                            ID3D11ShaderResourceView **view, unsigned int *width, unsigned int *height)
+bool CreateTextureFromFrame(ID3D11Device *device, IWICImagingFactory *factory,
+                            IWICBitmapFrameDecode *frame,
+                            ID3D11ShaderResourceView **view,
+                            unsigned int *width, unsigned int *height)
 {
-    IWICImagingFactory *factory = 0;
+    if (!device || !factory || !frame || !view || !width || !height) return false;
+
     IWICFormatConverter *converter = 0;
-    HRESULT result = CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER,
-                                      IID_IWICImagingFactory, reinterpret_cast<void **>(&factory));
-    if (SUCCEEDED(result)) result = factory->CreateFormatConverter(&converter);
-    if (SUCCEEDED(result))
+    HRESULT result = factory->CreateFormatConverter(&converter);
+    if (SUCCEEDED(result)) {
         result = converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA,
                                        WICBitmapDitherTypeNone, 0, 0.0, WICBitmapPaletteTypeCustom);
+    }
+
     UINT imageWidth = 0;
     UINT imageHeight = 0;
     if (SUCCEEDED(result)) result = converter->GetSize(&imageWidth, &imageHeight);
-    const UINT rowPitch = imageWidth * 4;
-    std::vector<unsigned char> pixels(rowPitch * imageHeight);
-    if (SUCCEEDED(result))
-        result = converter->CopyPixels(0, rowPitch, static_cast<UINT>(pixels.size()), &pixels[0]);
-    if (SUCCEEDED(result)) {
-        D3D11_TEXTURE2D_DESC description;
-        ZeroMemory(&description, sizeof(description));
-        description.Width = imageWidth;
-        description.Height = imageHeight;
-        description.MipLevels = 1;
-        description.ArraySize = 1;
-        description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        description.SampleDesc.Count = 1;
-        description.Usage = D3D11_USAGE_DEFAULT;
-        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA initialData;
-        initialData.pSysMem = &pixels[0];
-        initialData.SysMemPitch = rowPitch;
-        initialData.SysMemSlicePitch = 0;
-        ID3D11Texture2D *texture = 0;
-        result = device->CreateTexture2D(&description, &initialData, &texture);
-        if (SUCCEEDED(result)) result = device->CreateShaderResourceView(texture, 0, view);
-        ReleaseCom(texture);
+    if (SUCCEEDED(result) && (imageWidth == 0 || imageHeight == 0)) result = E_FAIL;
+
+    const uint64_t rowPitch64 = static_cast<uint64_t>(imageWidth) * 4ull;
+    const uint64_t totalBytes64 = rowPitch64 * static_cast<uint64_t>(imageHeight);
+    if (SUCCEEDED(result) && totalBytes64 > static_cast<uint64_t>((std::numeric_limits<UINT>::max)())) {
+        result = E_OUTOFMEMORY;
     }
-    ReleaseCom(converter);
-    ReleaseCom(factory);
+
+    std::vector<unsigned char> pixels;
+    if (SUCCEEDED(result)) {
+        pixels.resize(static_cast<size_t>(totalBytes64));
+        const UINT rowPitch = static_cast<UINT>(rowPitch64);
+        result = converter->CopyPixels(0, rowPitch, static_cast<UINT>(pixels.size()), pixels.data());
+        if (SUCCEEDED(result)) {
+            D3D11_TEXTURE2D_DESC description;
+            ZeroMemory(&description, sizeof(description));
+            description.Width = imageWidth;
+            description.Height = imageHeight;
+            description.MipLevels = 1;
+            description.ArraySize = 1;
+            description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            description.SampleDesc.Count = 1;
+            description.Usage = D3D11_USAGE_DEFAULT;
+            description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA initialData;
+            initialData.pSysMem = pixels.data();
+            initialData.SysMemPitch = rowPitch;
+            initialData.SysMemSlicePitch = 0;
+            ID3D11Texture2D *texture = 0;
+            result = device->CreateTexture2D(&description, &initialData, &texture);
+            if (SUCCEEDED(result)) result = device->CreateShaderResourceView(texture, 0, view);
+            detail::SafeRelease(texture);
+        }
+    }
+
+    detail::SafeRelease(converter);
     if (FAILED(result)) return false;
     *width = imageWidth;
     *height = imageHeight;
     return true;
 }
-}
+
+} // namespace
 
 Texture::Texture() : view_(0), width_(0), height_(0) {}
 Texture::~Texture() { Release(); }
@@ -76,13 +85,15 @@ bool Texture::LoadFile(ID3D11Device *device, const wchar_t *path)
     IWICBitmapFrameDecode *frame = 0;
     HRESULT result = CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER,
                                       IID_IWICImagingFactory, reinterpret_cast<void **>(&factory));
-    if (SUCCEEDED(result)) result = factory->CreateDecoderFromFilename(path, 0, GENERIC_READ,
-                                                                         WICDecodeMetadataCacheOnLoad, &decoder);
+    if (SUCCEEDED(result)) {
+        result = factory->CreateDecoderFromFilename(path, 0, GENERIC_READ,
+                                                    WICDecodeMetadataCacheOnLoad, &decoder);
+    }
     if (SUCCEEDED(result)) result = decoder->GetFrame(0, &frame);
-    const bool success = SUCCEEDED(result) && CreateTextureFromFrame(device, frame, &view_, &width_, &height_);
-    ReleaseCom(frame);
-    ReleaseCom(decoder);
-    ReleaseCom(factory);
+    const bool success = SUCCEEDED(result) && CreateTextureFromFrame(device, factory, frame, &view_, &width_, &height_);
+    detail::SafeRelease(frame);
+    detail::SafeRelease(decoder);
+    detail::SafeRelease(factory);
     return success;
 }
 
@@ -100,17 +111,17 @@ bool Texture::LoadMemory(ID3D11Device *device, const void *data, unsigned int si
     if (SUCCEEDED(result)) result = stream->InitializeFromMemory(reinterpret_cast<BYTE *>(const_cast<void *>(data)), size);
     if (SUCCEEDED(result)) result = factory->CreateDecoderFromStream(stream, 0, WICDecodeMetadataCacheOnLoad, &decoder);
     if (SUCCEEDED(result)) result = decoder->GetFrame(0, &frame);
-    const bool success = SUCCEEDED(result) && CreateTextureFromFrame(device, frame, &view_, &width_, &height_);
-    ReleaseCom(frame);
-    ReleaseCom(decoder);
-    ReleaseCom(stream);
-    ReleaseCom(factory);
+    const bool success = SUCCEEDED(result) && CreateTextureFromFrame(device, factory, frame, &view_, &width_, &height_);
+    detail::SafeRelease(frame);
+    detail::SafeRelease(decoder);
+    detail::SafeRelease(stream);
+    detail::SafeRelease(factory);
     return success;
 }
 
 void Texture::Release()
 {
-    ReleaseCom(view_);
+    detail::SafeRelease(view_);
     width_ = height_ = 0;
 }
 

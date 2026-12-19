@@ -1,6 +1,8 @@
 #include "Dx11library/Renderer3D.hpp"
 #include "Dx11library/Camera3D.hpp"
 
+#include "Dx11Internal.hpp"
+
 #include <d3dcompiler.h>
 #include <string.h>
 #include <cmath>
@@ -23,14 +25,6 @@ namespace library
             float projection[16]; // column-major 4×4
         };
 
-        // The shader computes clip-space positions from 3D screen-pixel coords.
-        // The projection matrix maps:
-        //   X  from [0, viewportWidth] → [-1, 1]
-        //   Y  from [0, viewportHeight] → [1, -1]  (Y-down in screen space)
-        //   Z  depth via perspective
-        //
-        // The camera sits at Z = -d (where d is the distance derived from the FOV
-        // so that the Z = 0 plane maps 1:1 to screen pixels).
         const char kShader3DSource[] =
             "cbuffer Constants : register(b0) { float4x4 projection; };\n"
             "struct Input  { float3 position : POSITION; float2 uv : TEXCOORD; float4 color : COLOR; };\n"
@@ -46,87 +40,31 @@ namespace library
             "SamplerState imageSampler : register(s0);\n"
             "float4 PS(Output i) : SV_TARGET { return image.Sample(imageSampler, i.uv) * i.color; }\n";
 
-        template <typename T>
-        void Release(T *&object)
-        {
-            if (object)
-            {
-                object->Release();
-                object = 0;
-            }
-        }
-
-        // Build a column-major off-centre perspective matrix.
-        // Maps screen-pixel coords at Z=0 to clip space so they match the 2D
-        // renderer pixel-for-pixel.
-        //
-        // Camera is at Z = -eyeZ, looking towards +Z.
-        // nearZ = eyeZ   (the Z=0 plane is at the near clip),
-        // farZ  = some large depth behind the screen.
+        // Build a column-major left-handed screen-centered perspective matrix.
+        // Maps screen-pixel coords at Z=0 (with camera Z=0) to D3D11 clip space
+        // ([0, width] -> [-1, 1], [0, height] -> [1, -1], Z in [0, 1]) so they
+        // match Renderer2D pixel-for-pixel.
         void BuildProjection(float out[16],
                              float width, float height,
-                             float eyeZ, float nearZ, float farZ)
+                             float focalLength, float eyeZ,
+                             float nearZ, float farZ)
         {
-            // At the near plane (Z=0 in world, distance=eyeZ from the camera),
-            // the visible rectangle is [0, width] × [0, height].
-            // This is an off-centre frustum (left=0, right=width, top=0, bottom=height).
-            //
-            // Standard off-centre perspective (column-major):
-            //
-            //  2n/(r-l)     0       (r+l)/(r-l)        0
-            //    0       2n/(t-b)   (t+b)/(t-b)        0
-            //    0          0      -(f+n)/(f-n)   -2fn/(f-n)
-            //    0          0          -1              0
-            //
-            // But our world Z goes into screen (+Z = away), so we shift:
-            //   zEye = z_world + eyeZ     (camera-relative)
-            // We bake a translation of +eyeZ into Z before the projection.
-
             memset(out, 0, sizeof(float) * 16);
 
-            const float n = nearZ;
-            const float f = farZ;
-            const float l = 0.0f;
-            const float r = width;
-            const float t = 0.0f;   // top = 0 (Y-down)
-            const float b = height; // bottom = height
+            const float invDepth = 1.0f / (farZ - nearZ);
 
             // Column 0
-            out[0] = 2.0f * n / (r - l);
+            out[0] = 2.0f * focalLength / width;
             // Column 1
-            out[5] = 2.0f * n / (t - b); // negative because top < bottom
+            out[5] = -2.0f * focalLength / height;
             // Column 2
-            out[8] = (r + l) / (r - l); // = 1
-            out[9] = (t + b) / (t - b); // = -1
-            out[10] = -(f + n) / (f - n);
-            out[11] = -1.0f;
-            // Column 3  (includes the eyeZ translation baked in)
-            out[14] = -2.0f * f * n / (f - n);
-
-            // We also need to shift world Z by +eyeZ before this projection,
-            // which means adding eyeZ * column2 to column3.
-            out[12] += eyeZ * out[8];
-            out[13] += eyeZ * out[9];
-            out[14] += eyeZ * out[10];
-            out[15] += eyeZ * out[11];
-        }
-
-        // Column-major 4x4 multiply:  out = A * B
-        void MatMultiply4x4(float out[16], const float a[16], const float b[16])
-        {
-            float tmp[16];
-            for (int col = 0; col < 4; ++col)
-            {
-                for (int row = 0; row < 4; ++row)
-                {
-                    tmp[col * 4 + row] =
-                        a[0 * 4 + row] * b[col * 4 + 0] +
-                        a[1 * 4 + row] * b[col * 4 + 1] +
-                        a[2 * 4 + row] * b[col * 4 + 2] +
-                        a[3 * 4 + row] * b[col * 4 + 3];
-                }
-            }
-            memcpy(out, tmp, sizeof(float) * 16);
+            out[10] = farZ * invDepth;
+            out[11] = 1.0f;
+            // Column 3
+            out[12] = -focalLength;
+            out[13] = focalLength;
+            out[14] = farZ * (eyeZ - nearZ) * invDepth;
+            out[15] = eyeZ;
         }
 
     } // anonymous namespace
@@ -152,11 +90,11 @@ namespace library
         ID3DBlob *errors = 0;
         HRESULT result = D3DCompile(kShader3DSource, strlen(kShader3DSource), 0, 0, 0,
                                     "VS", "vs_4_0", 0, 0, &vertexCode, &errors);
-        Release(errors);
+        detail::SafeRelease(errors);
         if (SUCCEEDED(result))
             result = D3DCompile(kShader3DSource, strlen(kShader3DSource), 0, 0, 0,
                                 "PS", "ps_4_0", 0, 0, &pixelCode, &errors);
-        Release(errors);
+        detail::SafeRelease(errors);
 
         if (SUCCEEDED(result))
             result = device->CreateVertexShader(vertexCode->GetBufferPointer(),
@@ -191,28 +129,11 @@ namespace library
         if (SUCCEEDED(result))
             result = device->CreateBuffer(&bufferDesc, 0, &constantBuffer_);
 
-        // Sampler
-        D3D11_SAMPLER_DESC samplerDesc;
-        ZeroMemory(&samplerDesc, sizeof(samplerDesc));
-        samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-        samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-        if (SUCCEEDED(result))
-            result = device->CreateSamplerState(&samplerDesc, &sampler_);
+        if (SUCCEEDED(result) && !detail::CreatePointClampSampler(device, &sampler_))
+            result = E_FAIL;
 
-        // Blend state (same alpha-blending as Renderer2D)
-        D3D11_BLEND_DESC blendDesc;
-        ZeroMemory(&blendDesc, sizeof(blendDesc));
-        blendDesc.RenderTarget[0].BlendEnable = TRUE;
-        blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-        blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-        blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-        blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-        blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-        blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-        blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        if (SUCCEEDED(result))
-            result = device->CreateBlendState(&blendDesc, &blendState_);
+        if (SUCCEEDED(result) && !detail::CreateAlphaBlendState(device, &blendState_))
+            result = E_FAIL;
 
         // Depth-stencil state — depth testing enabled so that
         // 3D quads are correctly ordered by Z.
@@ -224,8 +145,8 @@ namespace library
         if (SUCCEEDED(result))
             result = device->CreateDepthStencilState(&dsDesc, &depthStencilState_);
 
-        Release(pixelCode);
-        Release(vertexCode);
+        detail::SafeRelease(pixelCode);
+        detail::SafeRelease(vertexCode);
         if (FAILED(result))
             Shutdown();
         return SUCCEEDED(result);
@@ -233,14 +154,14 @@ namespace library
 
     void Renderer3D::Shutdown()
     {
-        Release(depthStencilState_);
-        Release(blendState_);
-        Release(sampler_);
-        Release(constantBuffer_);
-        Release(vertexBuffer_);
-        Release(inputLayout_);
-        Release(pixelShader_);
-        Release(vertexShader_);
+        detail::SafeRelease(depthStencilState_);
+        detail::SafeRelease(blendState_);
+        detail::SafeRelease(sampler_);
+        detail::SafeRelease(constantBuffer_);
+        detail::SafeRelease(vertexBuffer_);
+        detail::SafeRelease(inputLayout_);
+        detail::SafeRelease(pixelShader_);
+        detail::SafeRelease(vertexShader_);
     }
 
     bool Renderer3D::Draw(ID3D11DeviceContext *context, ID3D11ShaderResourceView *texture,
@@ -251,7 +172,9 @@ namespace library
                           const RECT *source, const Color &color)
     {
         if (!context || !texture || !textureWidth || !textureHeight ||
-            !targetWidth || !targetHeight || !vertexBuffer_)
+            !targetWidth || !targetHeight || !vertexShader_ || !pixelShader_ ||
+            !inputLayout_ || !vertexBuffer_ || !constantBuffer_ || !sampler_ ||
+            !blendState_ || !depthStencilState_)
             return false;
 
         RECT full = {0, 0, static_cast<LONG>(textureWidth), static_cast<LONG>(textureHeight)};
@@ -261,10 +184,6 @@ namespace library
         const float u1 = static_cast<float>(src.right) / textureWidth;
         const float v1 = static_cast<float>(src.bottom) / textureHeight;
 
-        // Four corners of the quad in 3D screen-pixel space.
-        // The quad is defined by a box with two opposite corners:
-        //   (x1,y1,z1) — top-left  and  (x2,y2,z2) — bottom-right.
-        // Each corner can have a different Z, producing a 3D-tilted quad.
         const Vertex3D vertices[] = {
             {x1, y1, z1, u0, v0, color.r, color.g, color.b, color.a},
             {x2, y1, z1, u1, v0, color.r, color.g, color.b, color.a},
@@ -277,25 +196,31 @@ namespace library
         memcpy(mapped.pData, vertices, sizeof(vertices));
         context->Unmap(vertexBuffer_, 0);
 
-        // eyeZ = half-height / tan(fov/2)  so that Z=0 is pixel-perfect.
-        const float fovRad = fovDegrees_ * 3.14159265f / 180.0f;
+        float clampedFov = std::isfinite(fovDegrees_) ? fovDegrees_ : 60.0f;
+        if (clampedFov < 1.0f) clampedFov = 1.0f;
+        else if (clampedFov > 179.0f) clampedFov = 179.0f;
+
+        const float fovRad = clampedFov * 3.14159265f / 180.0f;
         const float halfH = static_cast<float>(targetHeight) * 0.5f;
-        const float baseEyeZ = halfH / tanf(fovRad * 0.5f);
+        const float focalLength = halfH / tanf(fovRad * 0.5f);
 
         // Camera Z offset adjusts the eye distance (zoom).
-        float eyeZ = baseEyeZ;
+        float eyeZ = focalLength;
         if (camera_)
         {
-            eyeZ = baseEyeZ - camera_->Z();
+            eyeZ = focalLength - camera_->Z();
             if (eyeZ < 1.0f)
                 eyeZ = 1.0f; // prevent degenerate near plane
         }
+
+        const float nearZ = 1.0f;
+        const float farZ = eyeZ + 10000.0f;
 
         float projMat[16];
         BuildProjection(projMat,
                         static_cast<float>(targetWidth),
                         static_cast<float>(targetHeight),
-                        eyeZ, eyeZ, eyeZ + 10000.0f);
+                        focalLength, eyeZ, nearZ, farZ);
 
         // Combine with the camera view matrix (position + rotation).
         Constants3D constants;
@@ -305,7 +230,7 @@ namespace library
             camera_->BuildViewMatrix(viewMat,
                                      static_cast<float>(targetWidth),
                                      static_cast<float>(targetHeight));
-            MatMultiply4x4(constants.projection, projMat, viewMat);
+            detail::MatMultiply4x4(constants.projection, projMat, viewMat);
         }
         else
         {

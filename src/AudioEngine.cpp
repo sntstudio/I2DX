@@ -1,21 +1,12 @@
 #include "Dx11library/AudioEngine.hpp"
 
+#include "Dx11Internal.hpp"
+
 #include <xaudio2.h>
 
 #pragma comment(lib, "xaudio2.lib")
 
 namespace library {
-
-namespace {
-template <typename T>
-void ReleaseCom(T *&object)
-{
-    if (object) {
-        object->Release();
-        object = 0;
-    }
-}
-}
 
 AudioEngine::AudioEngine()
     : xaudio2_(0), masteringVoice_(0), comInitialized_(false), initialized_(false)
@@ -60,7 +51,7 @@ void AudioEngine::Shutdown()
         masteringVoice_ = 0;
     }
 
-    ReleaseCom(xaudio2_);
+    detail::SafeRelease(xaudio2_);
 
     if (comInitialized_) {
         CoUninitialize();

@@ -1,4 +1,8 @@
 #include "Dx11library/MidiPlayer.hpp"
+
+#include "Dx11Internal.hpp"
+
+#include <atomic>
 #include <mmsystem.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -7,7 +11,9 @@
 
 namespace library {
 
-unsigned int MidiPlayer::instanceCounter_ = 0;
+namespace {
+std::atomic<unsigned int> g_midiInstanceCounter(0);
+}
 
 MidiPlayer::MidiPlayer()
     : volume_(1.0f), loop_(false), paused_(false)
@@ -21,22 +27,19 @@ MidiPlayer::~MidiPlayer()
 
 bool MidiPlayer::LoadFile(const wchar_t *path)
 {
-    if (!path || path[0] == L'\0') return false;
+    if (!path || path[0] == L'\0' || wcschr(path, L'"') != 0) return false;
     std::wstring pathCopy = path;
 
     Release();
 
-    wchar_t aliasBuffer[64];
-    swprintf_s(aliasBuffer, 64, L"Dx11libraryMidi_%u_%u", GetCurrentProcessId(), ++instanceCounter_);
-    alias_ = aliasBuffer;
+    const unsigned int id = ++g_midiInstanceCounter;
+    alias_ = L"Dx11libraryMidi_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(id);
 
-    wchar_t command[1024];
-    swprintf_s(command, 1024, L"open \"%s\" type sequencer alias %s", pathCopy.c_str(), alias_.c_str());
-
-    MCIERROR err = mciSendStringW(command, 0, 0, 0);
+    std::wstring command = L"open \"" + pathCopy + L"\" type sequencer alias " + alias_;
+    MCIERROR err = mciSendStringW(command.c_str(), 0, 0, 0);
     if (err != 0) {
-        swprintf_s(command, 1024, L"open \"%s\" alias %s", pathCopy.c_str(), alias_.c_str());
-        err = mciSendStringW(command, 0, 0, 0);
+        command = L"open \"" + pathCopy + L"\" alias " + alias_;
+        err = mciSendStringW(command.c_str(), 0, 0, 0);
     }
 
     if (err != 0) {
@@ -50,11 +53,12 @@ bool MidiPlayer::LoadFile(const wchar_t *path)
 
 bool MidiPlayer::LoadFile(const char *path)
 {
-    if (!path) return false;
-    int length = MultiByteToWideChar(CP_ACP, 0, path, -1, 0, 0);
-    if (length <= 0) return false;
+    if (!path || path[0] == '\0') return false;
+    const int length = MultiByteToWideChar(CP_ACP, 0, path, -1, 0, 0);
+    if (length <= 1) return false;
     std::wstring wpath(static_cast<size_t>(length), L'\0');
     if (MultiByteToWideChar(CP_ACP, 0, path, -1, &wpath[0], length) <= 0) return false;
+    wpath.resize(static_cast<size_t>(length - 1));
     return LoadFile(wpath.c_str());
 }
 
@@ -63,27 +67,33 @@ bool MidiPlayer::LoadMemory(const void *data, unsigned int size)
     Release();
     if (!data || size == 0) return false;
 
-    wchar_t tempDir[MAX_PATH];
-    if (GetTempPathW(MAX_PATH, tempDir) == 0) return false;
+    const DWORD tempLen = GetTempPathW(0, 0);
+    if (tempLen == 0) return false;
+    std::wstring tempDir(static_cast<size_t>(tempLen), L'\0');
+    const DWORD writtenLen = GetTempPathW(tempLen, &tempDir[0]);
+    if (writtenLen == 0 || writtenLen >= tempLen) return false;
+    tempDir.resize(static_cast<size_t>(writtenLen));
 
-    wchar_t tempFile[MAX_PATH];
-    swprintf_s(tempFile, MAX_PATH, L"%sDx11libraryMidi_%u_%u.mid", tempDir, GetCurrentProcessId(), ++instanceCounter_);
+    const unsigned int id = ++g_midiInstanceCounter;
+    const std::wstring tempFile = tempDir + L"Dx11libraryMidi_" +
+                                  std::to_wstring(GetCurrentProcessId()) + L"_" +
+                                  std::to_wstring(id) + L".mid";
 
     FILE *f = 0;
-    if (_wfopen_s(&f, tempFile, L"wb") != 0 || !f) {
+    if (_wfopen_s(&f, tempFile.c_str(), L"wb") != 0 || !f) {
         return false;
     }
 
     const bool written = (fwrite(data, 1, size, f) == size);
-    fclose(f);
+    const bool closed = (fclose(f) == 0);
 
-    if (!written) {
-        DeleteFileW(tempFile);
+    if (!written || !closed) {
+        DeleteFileW(tempFile.c_str());
         return false;
     }
 
-    if (!LoadFile(tempFile)) {
-        DeleteFileW(tempFile);
+    if (!LoadFile(tempFile.c_str())) {
+        DeleteFileW(tempFile.c_str());
         return false;
     }
 
@@ -112,11 +122,11 @@ bool MidiPlayer::Play(bool loop)
 {
     if (alias_.empty()) return false;
 
-    std::wstring seekCmd = L"seek " + alias_ + L" to start";
+    const std::wstring seekCmd = L"seek " + alias_ + L" to start";
     mciSendStringW(seekCmd.c_str(), 0, 0, 0);
 
-    std::wstring playCmd = L"play " + alias_;
-    MCIERROR err = mciSendStringW(playCmd.c_str(), 0, 0, 0);
+    const std::wstring playCmd = L"play " + alias_;
+    const MCIERROR err = mciSendStringW(playCmd.c_str(), 0, 0, 0);
     if (err != 0) return false;
 
     loop_ = loop;
@@ -126,44 +136,45 @@ bool MidiPlayer::Play(bool loop)
 
 void MidiPlayer::Stop()
 {
+    loop_ = false;
+    paused_ = false;
     if (alias_.empty()) return;
 
-    std::wstring stopCmd = L"stop " + alias_;
+    const std::wstring stopCmd = L"stop " + alias_;
     mciSendStringW(stopCmd.c_str(), 0, 0, 0);
 
-    std::wstring seekCmd = L"seek " + alias_ + L" to start";
+    const std::wstring seekCmd = L"seek " + alias_ + L" to start";
     mciSendStringW(seekCmd.c_str(), 0, 0, 0);
-
-    paused_ = false;
 }
 
 void MidiPlayer::Pause()
 {
-    if (alias_.empty()) return;
+    if (alias_.empty() || !IsPlaying()) return;
 
-    std::wstring pauseCmd = L"pause " + alias_;
-    mciSendStringW(pauseCmd.c_str(), 0, 0, 0);
-    paused_ = true;
+    const std::wstring pauseCmd = L"pause " + alias_;
+    if (mciSendStringW(pauseCmd.c_str(), 0, 0, 0) == 0) {
+        paused_ = true;
+    }
 }
 
 void MidiPlayer::Resume()
 {
-    if (alias_.empty()) return;
+    if (alias_.empty() || !paused_) return;
 
-    std::wstring resumeCmd = L"resume " + alias_;
-    mciSendStringW(resumeCmd.c_str(), 0, 0, 0);
-    paused_ = false;
+    const std::wstring resumeCmd = L"resume " + alias_;
+    if (mciSendStringW(resumeCmd.c_str(), 0, 0, 0) == 0) {
+        paused_ = false;
+    }
 }
 
 void MidiPlayer::SetVolume(float volume)
 {
-    volume_ = (volume < 0.0f) ? 0.0f : ((volume > 1.0f) ? 1.0f : volume);
+    volume_ = detail::ClampUnit(volume);
 
     if (!alias_.empty()) {
         const int mciVol = static_cast<int>(volume_ * 1000.0f);
-        wchar_t command[256];
-        swprintf_s(command, 256, L"setaudio %s volume to %d", alias_.c_str(), mciVol);
-        mciSendStringW(command, 0, 0, 0);
+        const std::wstring command = L"setaudio " + alias_ + L" volume to " + std::to_wstring(mciVol);
+        mciSendStringW(command.c_str(), 0, 0, 0);
     }
 
     const DWORD midiVol = static_cast<DWORD>(volume_ * 0xFFFF);
@@ -174,11 +185,10 @@ bool MidiPlayer::IsPlaying() const
 {
     if (alias_.empty()) return false;
 
-    wchar_t command[256];
-    wchar_t returnString[128];
-    swprintf_s(command, 256, L"status %s mode", alias_.c_str());
+    wchar_t returnString[128] = {};
+    const std::wstring command = L"status " + alias_ + L" mode";
 
-    if (mciSendStringW(command, returnString, 128, 0) == 0) {
+    if (mciSendStringW(command.c_str(), returnString, ARRAYSIZE(returnString), 0) == 0) {
         return (wcsstr(returnString, L"playing") != 0);
     }
 

@@ -64,6 +64,11 @@ Scroll down for the English version.
 　変更後のライセンスが適用されるのは、原則として変更後のライセンスが付属されたバージョン以降とします。
 　
 ■５．変更点
+　・1.07
+　　高解像度環境で、解像度次第で描画が不安定になっていた問題を修正しました。
+　　Wavのループ再生を強化しました。
+　　Gemini AI Proに入ったので、Neonとリファクタしました。
+
 　・1.06
 　　Borderless表示とは別に、排他的フルスクリーン機能を追加しました。
 　　リベンジ成功！！！！
@@ -162,12 +167,18 @@ Also, these terms of use may be changed without prior notice.
 As a general rule, the changed license applies only to versions that ship with the changed license.
 
 ■5. Changelog
+・1.07
+　Fixed unstable rendering on certain high-resolution displays.
+　Enhanced WAV loop playback.
+　Refactored the codebase using Neon after subscribing to Gemini AI Pro.
+
+
 ・1.06
 　Added exclusive full-screen mode, which renders at the requested resolution independently of borderless mode.
 
 ・1.05
-　　Fixed an issue where the game would run at a lower frame rate than the one specified when a target FPS was set directly.
-　　My apologies—this was such a silly, careless mistake...
+　Fixed an issue where the game would run at a lower frame rate than the one specified when a target FPS was set directly.
+　My apologies—this was such a silly, careless mistake...
 
 ・1.04f
 　Fixed an issue where the game would not render at the specified resolution when in full-screen mode.

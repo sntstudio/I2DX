@@ -1,5 +1,7 @@
 #include "Dx11library/Renderer2D.hpp"
 
+#include "Dx11Internal.hpp"
+
 #include <d3dcompiler.h>
 #include <string.h>
 
@@ -19,16 +21,12 @@ const char kShaderSource[] =
     " output.uv = input.uv; output.color = input.color; return output; }"
     "Texture2D image : register(t0); SamplerState imageSampler : register(s0);"
     "float4 PS(Output input) : SV_TARGET { return image.Sample(imageSampler, input.uv) * input.color; }";
-
-template <typename T>
-void Release(T *&object)
-{
-    if (object) { object->Release(); object = 0; }
-}
-}
+} // namespace
 
 Renderer2D::Renderer2D()
-    : vertexShader_(0), pixelShader_(0), inputLayout_(0), vertexBuffer_(0), constantBuffer_(0), sampler_(0), blendState_(0)
+    : vertexShader_(0), pixelShader_(0), inputLayout_(0),
+      vertexBuffer_(0), constantBuffer_(0), sampler_(0),
+      blendState_(0), depthStencilState_(0)
 {
 }
 
@@ -62,38 +60,32 @@ bool Renderer2D::Initialize(ID3D11Device *device)
     buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     buffer.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (SUCCEEDED(result)) result = device->CreateBuffer(&buffer, 0, &constantBuffer_);
-    D3D11_SAMPLER_DESC sampler;
-    ZeroMemory(&sampler, sizeof(sampler));
-    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    sampler.MaxLOD = D3D11_FLOAT32_MAX;
-    if (SUCCEEDED(result)) result = device->CreateSamplerState(&sampler, &sampler_);
-    D3D11_BLEND_DESC blend;
-    ZeroMemory(&blend, sizeof(blend));
-    blend.RenderTarget[0].BlendEnable = TRUE;
-    blend.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-    blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-    blend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-    blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-    blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-    blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    if (SUCCEEDED(result)) result = device->CreateBlendState(&blend, &blendState_);
-    Release(pixelCode);
-    Release(vertexCode);
+    if (SUCCEEDED(result) && !detail::CreatePointClampSampler(device, &sampler_)) result = E_FAIL;
+    if (SUCCEEDED(result) && !detail::CreateAlphaBlendState(device, &blendState_)) result = E_FAIL;
+    if (SUCCEEDED(result)) {
+        D3D11_DEPTH_STENCIL_DESC dsDesc;
+        ZeroMemory(&dsDesc, sizeof(dsDesc));
+        dsDesc.DepthEnable = FALSE;
+        dsDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        dsDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        result = device->CreateDepthStencilState(&dsDesc, &depthStencilState_);
+    }
+    detail::SafeRelease(pixelCode);
+    detail::SafeRelease(vertexCode);
     if (FAILED(result)) Shutdown();
     return SUCCEEDED(result);
 }
 
 void Renderer2D::Shutdown()
 {
-    Release(blendState_);
-    Release(sampler_);
-    Release(constantBuffer_);
-    Release(vertexBuffer_);
-    Release(inputLayout_);
-    Release(pixelShader_);
-    Release(vertexShader_);
+    detail::SafeRelease(depthStencilState_);
+    detail::SafeRelease(blendState_);
+    detail::SafeRelease(sampler_);
+    detail::SafeRelease(constantBuffer_);
+    detail::SafeRelease(vertexBuffer_);
+    detail::SafeRelease(inputLayout_);
+    detail::SafeRelease(pixelShader_);
+    detail::SafeRelease(vertexShader_);
 }
 
 bool Renderer2D::Draw(ID3D11DeviceContext *context, ID3D11ShaderResourceView *texture,
@@ -101,7 +93,11 @@ bool Renderer2D::Draw(ID3D11DeviceContext *context, ID3D11ShaderResourceView *te
                       unsigned int targetWidth, unsigned int targetHeight,
                       const RectF &destination, const RECT *source, const Color &color)
 {
-    if (!context || !texture || !textureWidth || !textureHeight || !targetWidth || !targetHeight || !vertexBuffer_) return false;
+    if (!context || !texture || !textureWidth || !textureHeight || !targetWidth || !targetHeight ||
+        !vertexShader_ || !pixelShader_ || !inputLayout_ || !vertexBuffer_ ||
+        !constantBuffer_ || !sampler_ || !blendState_ || !depthStencilState_) {
+        return false;
+    }
     RECT full = { 0, 0, static_cast<LONG>(textureWidth), static_cast<LONG>(textureHeight) };
     const RECT &src = source ? *source : full;
     const float u0 = static_cast<float>(src.left) / textureWidth;
@@ -134,6 +130,7 @@ bool Renderer2D::Draw(ID3D11DeviceContext *context, ID3D11ShaderResourceView *te
     context->PSSetShaderResources(0, 1, &texture);
     context->PSSetSamplers(0, 1, &sampler_);
     context->OMSetBlendState(blendState_, blendFactor, 0xffffffff);
+    context->OMSetDepthStencilState(depthStencilState_, 0);
     context->Draw(4, 0);
     return true;
 }

@@ -35,7 +35,7 @@ public:
 private:
     IXAudio2SourceVoice *sourceVoice_;
     std::vector<unsigned char> audioData_;
-    WAVEFORMATEX waveFormat_;
+    std::vector<unsigned char> formatData_;
     float volume_;
     bool loop_;
     bool paused_;
